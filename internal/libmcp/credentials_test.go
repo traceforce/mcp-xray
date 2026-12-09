@@ -259,13 +259,14 @@ func TestExchangeCode_SendsClientSecretOnlyWhenSet(t *testing.T) {
 }
 
 func TestDiscoverASMetadata_IssuerWithPath(t *testing.T) {
-	for name, served := range map[string]string{
-		"RFC 8414 inserted": "/.well-known/oauth-authorization-server/login/oauth",
-		"appended":          "/login/oauth/.well-known/oauth-authorization-server",
+	for name, tc := range map[string]struct{ issuerPath, served string }{
+		"RFC 8414 inserted": {"/login/oauth", "/.well-known/oauth-authorization-server/login/oauth"},
+		"appended":          {"/login/oauth", "/login/oauth/.well-known/oauth-authorization-server"},
+		"escaped path kept": {"/oauth%2Ftenant", "/.well-known/oauth-authorization-server/oauth%2Ftenant"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != served {
+				if r.URL.EscapedPath() != tc.served {
 					http.NotFound(w, r)
 					return
 				}
@@ -273,7 +274,7 @@ func TestDiscoverASMetadata_IssuerWithPath(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			o := NewOAuthConfig("https://mcp.example/mcp", "", "", "http://127.0.0.1:8765/callback")
-			asmd, err := o.DiscoverASMetadata(&PRM{AuthorizationServers: []string{ts.URL + "/login/oauth"}})
+			asmd, err := o.DiscoverASMetadata(&PRM{AuthorizationServers: []string{ts.URL + tc.issuerPath}})
 			require.NoError(t, err)
 			assert.Equal(t, "https://as.example/login/oauth/access_token", asmd.TokenEndpoint, "not the guessed /token fallback")
 		})

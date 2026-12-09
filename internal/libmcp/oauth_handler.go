@@ -311,7 +311,7 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 	// RFC 8414 3.1: an issuer with a path (https://github.com/login/oauth) puts the
 	// well-known segment before the path; the appended form stays as a fallback.
 	if u, err := url.Parse(authBase); err == nil && strings.Trim(u.Path, "/") != "" {
-		mdURLs = []string{u.Scheme + "://" + u.Host + wellKnown + u.Path, authBase + wellKnown}
+		mdURLs = []string{u.Scheme + "://" + u.Host + wellKnown + u.EscapedPath(), authBase + wellKnown}
 	}
 	var resp *http.Response
 	for i, mdURL := range mdURLs {
