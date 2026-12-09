@@ -154,28 +154,27 @@ func (o *OAuthConfig) OauthDiscovery() (string, *Credential, error) {
 	scopeStr := strings.Join(scopes, " ")
 
 	var clientID, clientSecret string
-	fmt.Println("3) Dynamic Client Registration (public client)…")
-	dcr, err := o.DynamicClientRegister(asmd)
-	if err != nil {
-		if !errors.Is(err, ErrDCRForbidden) {
-			return "", nil, err
-		}
-		// DCR returned 403 (e.g. Figma); use pre-registered client from config or PRM
-		if o.ClientID != "" {
-			fmt.Println("   Using pre-registered client_id from config")
-			clientID, clientSecret = o.ClientID, o.ClientSecret
-		} else if prm.ClientID != "" {
+	// A configured client wins: a server that refuses registration may answer it with
+	// any status, not only 403.
+	if o.ClientID != "" {
+		fmt.Println("3) Using pre-registered client_id from config")
+		clientID, clientSecret = o.ClientID, o.ClientSecret
+	} else {
+		fmt.Println("3) Dynamic Client Registration (public client)…")
+		dcr, err := o.DynamicClientRegister(asmd)
+		switch {
+		case err == nil:
+			clientID, clientSecret = dcr.ClientID, dcr.ClientSecret
+			if clientID == "" {
+				return "", nil, errors.New("DCR failed: empty client_id")
+			}
+			fmt.Println("   client_id =", clientID)
+		case errors.Is(err, ErrDCRForbidden) && prm.ClientID != "": // DCR returned 403 (e.g. Figma)
 			fmt.Println("   Using client_id from Protected Resource Metadata")
 			clientID, clientSecret = prm.ClientID, prm.ClientSecret
-		} else {
+		default:
 			return "", nil, err
 		}
-	} else {
-		clientID, clientSecret = dcr.ClientID, dcr.ClientSecret
-		if clientID == "" {
-			return "", nil, errors.New("DCR failed: empty client_id")
-		}
-		fmt.Println("   client_id =", clientID)
 	}
 
 	// A server that refuses the RFC 8707 resource indicator answers invalid_target
@@ -307,10 +306,23 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 		authBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
 	}
 
-	mdURL := authBase + "/.well-known/oauth-authorization-server"
-	resp, err := o.httpClient.Get(mdURL)
-	if err != nil {
-		return nil, err
+	const wellKnown = "/.well-known/oauth-authorization-server"
+	mdURLs := []string{authBase + wellKnown}
+	// RFC 8414 3.1: an issuer with a path (https://github.com/login/oauth) puts the
+	// well-known segment before the path; the appended form stays as a fallback.
+	if u, err := url.Parse(authBase); err == nil && strings.Trim(u.Path, "/") != "" {
+		mdURLs = []string{u.Scheme + "://" + u.Host + wellKnown + u.Path, authBase + wellKnown}
+	}
+	var resp *http.Response
+	for i, mdURL := range mdURLs {
+		var err error
+		if resp, err = o.httpClient.Get(mdURL); err != nil {
+			return nil, err
+		}
+		if resp.StatusCode/100 == 2 || i == len(mdURLs)-1 {
+			break
+		}
+		resp.Body.Close()
 	}
 	defer resp.Body.Close()
 
@@ -426,6 +438,7 @@ func (o *OAuthConfig) exchangeCode(tokenEP, clientID, clientSecret, code, codeVe
 		return TokenResponse{}, "", errors.New("token exchange failed: the token endpoint is not a valid URL")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json") // GitHub answers form-encoded without it
 
 	// The client and its redirect policy are base's: the token endpoint is one the
 	// server named, so refusing its redirects would protect nothing. Only a login

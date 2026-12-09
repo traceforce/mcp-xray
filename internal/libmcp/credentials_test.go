@@ -243,6 +243,7 @@ func TestExchangeCode_SendsClientSecretOnlyWhenSet(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, r.ParseForm())
 		form = r.PostForm
+		assert.Equal(t, "application/json", r.Header.Get("Accept"))
 		_, _ = w.Write([]byte(`{"access_token":"a"}`))
 	}))
 	t.Cleanup(ts.Close)
@@ -255,6 +256,28 @@ func TestExchangeCode_SendsClientSecretOnlyWhenSet(t *testing.T) {
 	_, _, err = o.exchangeCode(ts.URL, "c", "s", "code", "verifier")
 	require.NoError(t, err)
 	assert.Equal(t, "s", form.Get("client_secret"))
+}
+
+func TestDiscoverASMetadata_IssuerWithPath(t *testing.T) {
+	for name, served := range map[string]string{
+		"RFC 8414 inserted": "/.well-known/oauth-authorization-server/login/oauth",
+		"appended":          "/login/oauth/.well-known/oauth-authorization-server",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != served {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(`{"token_endpoint":"https://as.example/login/oauth/access_token"}`))
+			}))
+			t.Cleanup(ts.Close)
+			o := NewOAuthConfig("https://mcp.example/mcp", "", "", "http://127.0.0.1:8765/callback")
+			asmd, err := o.DiscoverASMetadata(&PRM{AuthorizationServers: []string{ts.URL + "/login/oauth"}})
+			require.NoError(t, err)
+			assert.Equal(t, "https://as.example/login/oauth/access_token", asmd.TokenEndpoint, "not the guessed /token fallback")
+		})
+	}
 }
 
 func TestExchangeCode_MalformedEndpointDoesNotPanic(t *testing.T) {

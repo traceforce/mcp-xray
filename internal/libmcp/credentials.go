@@ -305,7 +305,13 @@ func (c *Credential) refreshWith(resource string) (string, error) {
 	if c.ClientSecret != "" {
 		form.Set("client_secret", c.ClientSecret)
 	}
-	resp, err := tokenClient.PostForm(c.TokenEndpoint, form)
+	req, err := http.NewRequest("POST", c.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", errors.New("token refresh failed: the token endpoint is not a valid URL")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json") // GitHub answers form-encoded without it
+	resp, err := tokenClient.Do(req)
 	if err != nil {
 		// A redirect whose Location echoes the refresh token is parsed before
 		// CheckRedirect refuses it, so Go's error can carry the token in any encoding.
