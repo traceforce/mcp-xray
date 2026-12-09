@@ -19,6 +19,7 @@ type MCPServerConfig struct {
 	RawJSON            string
 	OAuthClientID      string
 	OAuthClientSecret  string
+	ClientIDFromAuth   bool          // OAuthClientID came from auth.CLIENT_ID: registration still runs first
 	RedirectURI        string        // OAuth redirect URI (e.g. cursor://...; when empty, default http://127.0.0.1:8765/callback)
 	OAuthTokenEndpoint string        // A token endpoint off the server's own site that its stored login may use
 	NonInteractive     bool          // Never start browser OAuth; a server that needs it fails to connect instead

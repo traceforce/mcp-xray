@@ -84,8 +84,10 @@ func ParseConfig(data []byte) ([]MCPServerConfig, error) {
 		}
 
 		oauthClientID := serverConfig.OAuthClientID
+		fromAuth := false
 		if oauthClientID == "" && serverConfig.Auth != nil {
 			oauthClientID = serverConfig.Auth["CLIENT_ID"]
+			fromAuth = oauthClientID != ""
 		}
 		server := MCPServerConfig{
 			Name:               serverName,
@@ -97,6 +99,7 @@ func ParseConfig(data []byte) ([]MCPServerConfig, error) {
 			Type:               transportType,
 			RawJSON:            string(rawJSON),
 			OAuthClientID:      oauthClientID,
+			ClientIDFromAuth:   fromAuth,
 			OAuthClientSecret:  serverConfig.OAuthClientSecret,
 			RedirectURI:        serverConfig.RedirectURI,
 			OAuthTokenEndpoint: serverConfig.OAuthTokenEndpoint,

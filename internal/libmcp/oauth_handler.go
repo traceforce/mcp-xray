@@ -38,6 +38,7 @@ type OAuthConfig struct {
 	httpClient   *http.Client
 	ClientID     string // pre-registered client when server does not support DCR (e.g. Figma)
 	ClientSecret string
+	IDFromAuth   bool   // ClientID came from auth.CLIENT_ID: register first, use it only as a fallback
 	RedirectURI  string // from config; when set, used as redirect_uri (e.g. cursor://...); when empty, default http://127.0.0.1:8765/callback
 
 	probeUnauthorized bool   // the unauthenticated initialize returned 401: the server requires auth
@@ -142,40 +143,11 @@ func (o *OAuthConfig) OauthDiscovery() (string, *Credential, error) {
 		return "", nil, err
 	}
 
-	scopes := asmd.ScopesSupported
-	if len(scopes) == 0 {
-		// Fallback to PRM scopes if ASMD scopes are not supported.
-		scopes = prm.ScopesSupported
-	}
-	if len(scopes) == 0 {
-		// Fallback to minimal scopes if both PRM and ASMD scopes are not supported.
-		scopes = []string{"openid", "email", "profile"}
-	}
-	scopeStr := strings.Join(scopes, " ")
+	scopeStr := strings.Join(loginScopes(prm, asmd), " ")
 
-	var clientID, clientSecret string
-	fmt.Println("3) Dynamic Client Registration (public client)…")
-	dcr, err := o.DynamicClientRegister(asmd)
+	clientID, clientSecret, err := o.selectClient(asmd, prm)
 	if err != nil {
-		if !errors.Is(err, ErrDCRForbidden) {
-			return "", nil, err
-		}
-		// DCR returned 403 (e.g. Figma); use pre-registered client from config or PRM
-		if o.ClientID != "" {
-			fmt.Println("   Using pre-registered client_id from config")
-			clientID, clientSecret = o.ClientID, o.ClientSecret
-		} else if prm.ClientID != "" {
-			fmt.Println("   Using client_id from Protected Resource Metadata")
-			clientID, clientSecret = prm.ClientID, prm.ClientSecret
-		} else {
-			return "", nil, err
-		}
-	} else {
-		clientID, clientSecret = dcr.ClientID, dcr.ClientSecret
-		if clientID == "" {
-			return "", nil, errors.New("DCR failed: empty client_id")
-		}
-		fmt.Println("   client_id =", clientID)
+		return "", nil, err
 	}
 
 	// A server that refuses the RFC 8707 resource indicator answers invalid_target
@@ -307,7 +279,21 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 		authBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
 	}
 
-	mdURL := authBase + "/.well-known/oauth-authorization-server"
+	const wellKnown = "/.well-known/oauth-authorization-server"
+	// RFC 8414 3.1: an issuer with a path (https://github.com/login/oauth) puts the
+	// well-known segment before the path. Anything but real metadata there falls through.
+	if u, err := url.Parse(authBase); err == nil && u.Path != "" {
+		if r, err := o.httpClient.Get(origin(authBase) + wellKnown + u.EscapedPath()); err == nil {
+			var asmd ASMetadata
+			ok := r.StatusCode/100 == 2 && json.NewDecoder(r.Body).Decode(&asmd) == nil && asmd.TokenEndpoint != ""
+			r.Body.Close()
+			if ok {
+				return &asmd, nil
+			}
+		}
+	}
+
+	mdURL := authBase + wellKnown
 	resp, err := o.httpClient.Get(mdURL)
 	if err != nil {
 		return nil, err
@@ -334,6 +320,44 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 		return nil, err
 	}
 	return &asmd, nil
+}
+
+// loginScopes asks for the resource's own scopes (PRM), as the MCP spec says; an
+// authorization server's list can name scopes it refuses for this client (Context7).
+func loginScopes(prm *PRM, asmd *ASMetadata) []string {
+	if len(prm.ScopesSupported) > 0 {
+		return prm.ScopesSupported
+	}
+	if len(asmd.ScopesSupported) > 0 {
+		return asmd.ScopesSupported
+	}
+	return []string{"openid", "email", "profile"}
+}
+
+// selectClient uses an explicit oauth_client_id without registering. Otherwise it
+// registers, falling back to an auth CLIENT_ID on any failure, else PRM's on a 403.
+func (o *OAuthConfig) selectClient(asmd *ASMetadata, prm *PRM) (string, string, error) {
+	if o.ClientID != "" && !o.IDFromAuth {
+		fmt.Println("3) Using pre-registered client_id from config")
+		return o.ClientID, o.ClientSecret, nil
+	}
+	fmt.Println("3) Dynamic Client Registration (public client)…")
+	dcr, err := o.DynamicClientRegister(asmd)
+	if err == nil && dcr.ClientID == "" {
+		err = errors.New("DCR failed: empty client_id")
+	}
+	switch {
+	case err == nil:
+		fmt.Println("   client_id =", dcr.ClientID)
+		return dcr.ClientID, dcr.ClientSecret, nil
+	case o.ClientID != "":
+		fmt.Println("   Using pre-registered client_id from config")
+		return o.ClientID, o.ClientSecret, nil
+	case errors.Is(err, ErrDCRForbidden) && prm.ClientID != "": // e.g. Figma
+		fmt.Println("   Using client_id from Protected Resource Metadata")
+		return prm.ClientID, prm.ClientSecret, nil
+	}
+	return "", "", err
 }
 
 func (o *OAuthConfig) DynamicClientRegister(asmd *ASMetadata) (*DCRResponse, error) {
@@ -426,6 +450,7 @@ func (o *OAuthConfig) exchangeCode(tokenEP, clientID, clientSecret, code, codeVe
 		return TokenResponse{}, "", errors.New("token exchange failed: the token endpoint is not a valid URL")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json") // GitHub answers form-encoded without it
 
 	// The client and its redirect policy are base's: the token endpoint is one the
 	// server named, so refusing its redirects would protect nothing. Only a login
