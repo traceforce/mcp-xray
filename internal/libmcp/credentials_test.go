@@ -308,7 +308,7 @@ func TestSelectClient_ExplicitClientSkipsRegistration(t *testing.T) {
 			_, _ = w.Write([]byte(`{"client_id":"registered"}`))
 		}))
 		o := NewOAuthConfig("https://mcp.example/mcp", tc.configured, "", "http://127.0.0.1:8765/callback")
-		o.ClientFromAuth = tc.fromAuth
+		o.IDFromAuth = tc.fromAuth
 		id, _, err := o.selectClient(&ASMetadata{RegistrationEndpoint: ts.URL}, &PRM{})
 		ts.Close()
 		assert.Equal(t, tc.wantErr, err != nil, tc)
@@ -666,7 +666,7 @@ func TestParseConfig_MarksAuthClientID(t *testing.T) {
 	require.NoError(t, err)
 	got := map[string][2]any{}
 	for _, s := range servers {
-		got[s.Name] = [2]any{s.OAuthClientID, s.OAuthClientFromAuth}
+		got[s.Name] = [2]any{s.OAuthClientID, s.ClientIDFromAuth}
 	}
 	assert.Equal(t, [2]any{"x", false}, got["explicit"])
 	assert.Equal(t, [2]any{"y", true}, got["auth"])
