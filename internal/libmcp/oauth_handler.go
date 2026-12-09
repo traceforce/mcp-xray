@@ -142,16 +142,7 @@ func (o *OAuthConfig) OauthDiscovery() (string, *Credential, error) {
 		return "", nil, err
 	}
 
-	scopes := asmd.ScopesSupported
-	if len(scopes) == 0 {
-		// Fallback to PRM scopes if ASMD scopes are not supported.
-		scopes = prm.ScopesSupported
-	}
-	if len(scopes) == 0 {
-		// Fallback to minimal scopes if both PRM and ASMD scopes are not supported.
-		scopes = []string{"openid", "email", "profile"}
-	}
-	scopeStr := strings.Join(scopes, " ")
+	scopeStr := strings.Join(loginScopes(prm, asmd), " ")
 
 	clientID, clientSecret, err := o.selectClient(asmd, prm)
 	if err != nil {
@@ -328,6 +319,18 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 		return nil, err
 	}
 	return &asmd, nil
+}
+
+// loginScopes asks for the resource's own scopes (PRM), as the MCP spec says; an
+// authorization server's list can name scopes it refuses for this client (Context7).
+func loginScopes(prm *PRM, asmd *ASMetadata) []string {
+	if len(prm.ScopesSupported) > 0 {
+		return prm.ScopesSupported
+	}
+	if len(asmd.ScopesSupported) > 0 {
+		return asmd.ScopesSupported
+	}
+	return []string{"openid", "email", "profile"}
 }
 
 // selectClient registers a client; if registration fails in any way a configured

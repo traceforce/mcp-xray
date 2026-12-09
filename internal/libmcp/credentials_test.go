@@ -280,6 +280,13 @@ func TestDiscoverASMetadata_IssuerWithPath(t *testing.T) {
 	}
 }
 
+func TestLoginScopes_PrefersResourceScopes(t *testing.T) {
+	as := &ASMetadata{ScopesSupported: []string{"profile", "email", "private_metadata"}}
+	assert.Equal(t, []string{"profile", "email"}, loginScopes(&PRM{ScopesSupported: []string{"profile", "email"}}, as))
+	assert.Equal(t, as.ScopesSupported, loginScopes(&PRM{}, as))
+	assert.Equal(t, []string{"openid", "email", "profile"}, loginScopes(&PRM{}, &ASMetadata{}))
+}
+
 func TestSelectClient_ConfiguredClientOnlyWhenRegistrationFails(t *testing.T) {
 	for _, tc := range []struct {
 		registerStatus int
