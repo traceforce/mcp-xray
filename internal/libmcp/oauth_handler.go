@@ -34,11 +34,12 @@ const (
 )
 
 type OAuthConfig struct {
-	MCPUrl       string
-	httpClient   *http.Client
-	ClientID     string // pre-registered client when server does not support DCR (e.g. Figma)
-	ClientSecret string
-	RedirectURI  string // from config; when set, used as redirect_uri (e.g. cursor://...); when empty, default http://127.0.0.1:8765/callback
+	MCPUrl         string
+	httpClient     *http.Client
+	ClientID       string // pre-registered client when server does not support DCR (e.g. Figma)
+	ClientSecret   string
+	ClientFromAuth bool   // ClientID came from Auth["CLIENT_ID"]: register first, use it only as a fallback
+	RedirectURI    string // from config; when set, used as redirect_uri (e.g. cursor://...); when empty, default http://127.0.0.1:8765/callback
 
 	probeUnauthorized bool   // the unauthenticated initialize returned 401: the server requires auth
 	resource          string // RFC 8707 resource indicator: the PRM's canonical resource once discovered
@@ -333,9 +334,13 @@ func loginScopes(prm *PRM, asmd *ASMetadata) []string {
 	return []string{"openid", "email", "profile"}
 }
 
-// selectClient registers a client; if registration fails in any way a configured
-// client is used (GitHub has no registration endpoint), else a 403 uses PRM's.
+// selectClient uses an explicit oauth_client_id without registering. Otherwise it
+// registers, falling back to an Auth CLIENT_ID on any failure, else PRM's on a 403.
 func (o *OAuthConfig) selectClient(asmd *ASMetadata, prm *PRM) (string, string, error) {
+	if o.ClientID != "" && !o.ClientFromAuth {
+		fmt.Println("3) Using pre-registered client_id from config")
+		return o.ClientID, o.ClientSecret, nil
+	}
 	fmt.Println("3) Dynamic Client Registration (public client)…")
 	dcr, err := o.DynamicClientRegister(asmd)
 	if err == nil && dcr.ClientID == "" {

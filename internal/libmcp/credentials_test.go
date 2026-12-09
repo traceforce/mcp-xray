@@ -287,26 +287,33 @@ func TestLoginScopes_PrefersResourceScopes(t *testing.T) {
 	assert.Equal(t, []string{"openid", "email", "profile"}, loginScopes(&PRM{}, &ASMetadata{}))
 }
 
-func TestSelectClient_ConfiguredClientOnlyWhenRegistrationFails(t *testing.T) {
+func TestSelectClient_ExplicitClientSkipsRegistration(t *testing.T) {
 	for _, tc := range []struct {
 		registerStatus int
 		configured     string
+		fromAuth       bool
 		want           string
+		wantRegister   bool
 		wantErr        bool
 	}{
-		{http.StatusCreated, "configured", "registered", false}, // registration works: as before
-		{http.StatusUnprocessableEntity, "configured", "configured", false},
-		{http.StatusUnprocessableEntity, "", "", true},
+		{http.StatusCreated, "configured", false, "configured", false, false}, // explicit oauth_client_id wins
+		{http.StatusCreated, "configured", true, "registered", true, false},   // Auth CLIENT_ID: registration first
+		{http.StatusUnprocessableEntity, "configured", true, "configured", true, false},
+		{http.StatusUnprocessableEntity, "", false, "", true, true},
 	} {
+		registered := false
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			registered = true
 			w.WriteHeader(tc.registerStatus)
 			_, _ = w.Write([]byte(`{"client_id":"registered"}`))
 		}))
 		o := NewOAuthConfig("https://mcp.example/mcp", tc.configured, "", "http://127.0.0.1:8765/callback")
+		o.ClientFromAuth = tc.fromAuth
 		id, _, err := o.selectClient(&ASMetadata{RegistrationEndpoint: ts.URL}, &PRM{})
 		ts.Close()
-		assert.Equal(t, tc.wantErr, err != nil, tc.registerStatus)
-		assert.Equal(t, tc.want, id, tc.registerStatus)
+		assert.Equal(t, tc.wantErr, err != nil, tc)
+		assert.Equal(t, tc.want, id, tc)
+		assert.Equal(t, tc.wantRegister, registered, tc)
 	}
 }
 
@@ -650,4 +657,17 @@ func TestOAuthConfig_CanonicalResourceRejectsOffSite(t *testing.T) {
 	assert.Empty(t, o.canonicalResource("https://victim-api.example/"), "a server cannot steer the audience to another site")
 	assert.Empty(t, o.canonicalResource("http://mcp.example.com/"), "a non-https resource is not trusted")
 	assert.Empty(t, o.canonicalResource(""), "no PRM resource")
+}
+
+func TestParseConfig_MarksAuthClientID(t *testing.T) {
+	servers, err := ParseConfig([]byte(`{"mcpServers":{
+		"explicit":{"url":"https://a.example/mcp","oauth_client_id":"x","auth":{"CLIENT_ID":"y"}},
+		"auth":{"url":"https://b.example/mcp","auth":{"CLIENT_ID":"y"}}}}`))
+	require.NoError(t, err)
+	got := map[string][2]any{}
+	for _, s := range servers {
+		got[s.Name] = [2]any{s.OAuthClientID, s.OAuthClientFromAuth}
+	}
+	assert.Equal(t, [2]any{"x", false}, got["explicit"])
+	assert.Equal(t, [2]any{"y", true}, got["auth"])
 }

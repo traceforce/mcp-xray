@@ -261,6 +261,7 @@ func newHTTPClient(cfg MCPServerConfig) (*http.Client, bool, error) {
 	}
 	if !cfg.NonInteractive && !hasAccessToken(cfg.Headers) {
 		oauthConfig := NewOAuthConfig(url, cfg.OAuthClientID, cfg.OAuthClientSecret, cfg.RedirectURI)
+		oauthConfig.ClientFromAuth = cfg.OAuthClientFromAuth
 		accessToken, cred, err := oauthConfig.OauthDiscovery()
 		if err != nil {
 			switch {
