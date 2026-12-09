@@ -153,28 +153,9 @@ func (o *OAuthConfig) OauthDiscovery() (string, *Credential, error) {
 	}
 	scopeStr := strings.Join(scopes, " ")
 
-	var clientID, clientSecret string
-	// A configured client wins: a server that refuses registration may answer it with
-	// any status, not only 403.
-	if o.ClientID != "" {
-		fmt.Println("3) Using pre-registered client_id from config")
-		clientID, clientSecret = o.ClientID, o.ClientSecret
-	} else {
-		fmt.Println("3) Dynamic Client Registration (public client)…")
-		dcr, err := o.DynamicClientRegister(asmd)
-		switch {
-		case err == nil:
-			clientID, clientSecret = dcr.ClientID, dcr.ClientSecret
-			if clientID == "" {
-				return "", nil, errors.New("DCR failed: empty client_id")
-			}
-			fmt.Println("   client_id =", clientID)
-		case errors.Is(err, ErrDCRForbidden) && prm.ClientID != "": // DCR returned 403 (e.g. Figma)
-			fmt.Println("   Using client_id from Protected Resource Metadata")
-			clientID, clientSecret = prm.ClientID, prm.ClientSecret
-		default:
-			return "", nil, err
-		}
+	clientID, clientSecret, err := o.selectClient(asmd, prm)
+	if err != nil {
+		return "", nil, err
 	}
 
 	// A server that refuses the RFC 8707 resource indicator answers invalid_target
@@ -307,22 +288,23 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 	}
 
 	const wellKnown = "/.well-known/oauth-authorization-server"
-	mdURLs := []string{authBase + wellKnown}
 	// RFC 8414 3.1: an issuer with a path (https://github.com/login/oauth) puts the
-	// well-known segment before the path; the appended form stays as a fallback.
-	if u, err := url.Parse(authBase); err == nil && strings.Trim(u.Path, "/") != "" {
-		mdURLs = []string{u.Scheme + "://" + u.Host + wellKnown + u.EscapedPath(), authBase + wellKnown}
+	// well-known segment before the path. Anything but real metadata there falls through.
+	if u, err := url.Parse(authBase); err == nil && u.Path != "" {
+		if r, err := o.httpClient.Get(origin(authBase) + wellKnown + u.EscapedPath()); err == nil {
+			var asmd ASMetadata
+			ok := r.StatusCode/100 == 2 && json.NewDecoder(r.Body).Decode(&asmd) == nil && asmd.TokenEndpoint != ""
+			r.Body.Close()
+			if ok {
+				return &asmd, nil
+			}
+		}
 	}
-	var resp *http.Response
-	for i, mdURL := range mdURLs {
-		var err error
-		if resp, err = o.httpClient.Get(mdURL); err != nil {
-			return nil, err
-		}
-		if resp.StatusCode/100 == 2 || i == len(mdURLs)-1 {
-			break
-		}
-		resp.Body.Close()
+
+	mdURL := authBase + wellKnown
+	resp, err := o.httpClient.Get(mdURL)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -346,6 +328,28 @@ func (o *OAuthConfig) DiscoverASMetadata(prm *PRM) (*ASMetadata, error) {
 		return nil, err
 	}
 	return &asmd, nil
+}
+
+// selectClient registers a client; if registration fails in any way a configured
+// client is used (GitHub has no registration endpoint), else a 403 uses PRM's.
+func (o *OAuthConfig) selectClient(asmd *ASMetadata, prm *PRM) (string, string, error) {
+	fmt.Println("3) Dynamic Client Registration (public client)…")
+	dcr, err := o.DynamicClientRegister(asmd)
+	if err == nil && dcr.ClientID == "" {
+		err = errors.New("DCR failed: empty client_id")
+	}
+	switch {
+	case err == nil:
+		fmt.Println("   client_id =", dcr.ClientID)
+		return dcr.ClientID, dcr.ClientSecret, nil
+	case o.ClientID != "":
+		fmt.Println("   Using pre-registered client_id from config")
+		return o.ClientID, o.ClientSecret, nil
+	case errors.Is(err, ErrDCRForbidden) && prm.ClientID != "": // e.g. Figma
+		fmt.Println("   Using client_id from Protected Resource Metadata")
+		return prm.ClientID, prm.ClientSecret, nil
+	}
+	return "", "", err
 }
 
 func (o *OAuthConfig) DynamicClientRegister(asmd *ASMetadata) (*DCRResponse, error) {

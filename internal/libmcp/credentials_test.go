@@ -259,25 +259,47 @@ func TestExchangeCode_SendsClientSecretOnlyWhenSet(t *testing.T) {
 }
 
 func TestDiscoverASMetadata_IssuerWithPath(t *testing.T) {
-	for name, tc := range map[string]struct{ issuerPath, served string }{
-		"RFC 8414 inserted": {"/login/oauth", "/.well-known/oauth-authorization-server/login/oauth"},
-		"appended":          {"/login/oauth", "/login/oauth/.well-known/oauth-authorization-server"},
-		"escaped path kept": {"/oauth%2Ftenant", "/.well-known/oauth-authorization-server/oauth%2Ftenant"},
+	// Every other path answers a 200 HTML page, so a wrong first pick fails to decode.
+	for _, tc := range []struct{ issuerPath, served string }{
+		{"/login/oauth", "/.well-known/oauth-authorization-server/login/oauth"}, // RFC 8414, tried first
+		{"/login/oauth", "/login/oauth/.well-known/oauth-authorization-server"}, // appended fallback
+		{"/oauth%2Ftenant", "/.well-known/oauth-authorization-server/oauth%2Ftenant"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.EscapedPath() != tc.served {
-					http.NotFound(w, r)
-					return
-				}
-				_, _ = w.Write([]byte(`{"token_endpoint":"https://as.example/login/oauth/access_token"}`))
-			}))
-			t.Cleanup(ts.Close)
-			o := NewOAuthConfig("https://mcp.example/mcp", "", "", "http://127.0.0.1:8765/callback")
-			asmd, err := o.DiscoverASMetadata(&PRM{AuthorizationServers: []string{ts.URL + tc.issuerPath}})
-			require.NoError(t, err)
-			assert.Equal(t, "https://as.example/login/oauth/access_token", asmd.TokenEndpoint, "not the guessed /token fallback")
-		})
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.EscapedPath() == tc.served {
+				_, _ = w.Write([]byte(`{"token_endpoint":"https://as.example/token"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`<html>sign in</html>`))
+		}))
+		o := NewOAuthConfig("https://mcp.example/mcp", "", "", "http://127.0.0.1:8765/callback")
+		asmd, err := o.DiscoverASMetadata(&PRM{AuthorizationServers: []string{ts.URL + tc.issuerPath}})
+		ts.Close()
+		require.NoError(t, err, tc.served)
+		assert.Equal(t, "https://as.example/token", asmd.TokenEndpoint, tc.served)
+	}
+}
+
+func TestSelectClient_ConfiguredClientOnlyWhenRegistrationFails(t *testing.T) {
+	for _, tc := range []struct {
+		registerStatus int
+		configured     string
+		want           string
+		wantErr        bool
+	}{
+		{http.StatusCreated, "configured", "registered", false}, // registration works: as before
+		{http.StatusUnprocessableEntity, "configured", "configured", false},
+		{http.StatusUnprocessableEntity, "", "", true},
+	} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.registerStatus)
+			_, _ = w.Write([]byte(`{"client_id":"registered"}`))
+		}))
+		o := NewOAuthConfig("https://mcp.example/mcp", tc.configured, "", "http://127.0.0.1:8765/callback")
+		id, _, err := o.selectClient(&ASMetadata{RegistrationEndpoint: ts.URL}, &PRM{})
+		ts.Close()
+		assert.Equal(t, tc.wantErr, err != nil, tc.registerStatus)
+		assert.Equal(t, tc.want, id, tc.registerStatus)
 	}
 }
 
@@ -559,6 +581,7 @@ func TestCredentialRefresh_RetriesWithoutResourceOnInvalidTarget(t *testing.T) {
 	var sawResource []bool
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		assert.Equal(t, "application/json", r.Header.Get("Accept"))
 		has := r.PostForm.Has("resource")
 		sawResource = append(sawResource, has)
 		w.Header().Set("Content-Type", "application/json")
