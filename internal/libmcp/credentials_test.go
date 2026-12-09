@@ -238,6 +238,25 @@ func TestExchangeCode_LoopbackHTTPAndSameOriginRedirect(t *testing.T) {
 	assert.Equal(t, ts.URL+"/token/", endpoint, "a refresh, which follows no redirect, goes where the exchange ended")
 }
 
+func TestExchangeCode_SendsClientSecretOnlyWhenSet(t *testing.T) {
+	var form url.Values
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		form = r.PostForm
+		_, _ = w.Write([]byte(`{"access_token":"a"}`))
+	}))
+	t.Cleanup(ts.Close)
+	o := NewOAuthConfig("https://mcp.example/mcp", "c", "", "http://127.0.0.1:8765/callback")
+
+	_, _, err := o.exchangeCode(ts.URL, "c", "", "code", "verifier")
+	require.NoError(t, err)
+	assert.False(t, form.Has("client_secret"), "a public client sends no client_secret")
+
+	_, _, err = o.exchangeCode(ts.URL, "c", "s", "code", "verifier")
+	require.NoError(t, err)
+	assert.Equal(t, "s", form.Get("client_secret"))
+}
+
 func TestExchangeCode_MalformedEndpointDoesNotPanic(t *testing.T) {
 	// A server-advertised token endpoint that does not parse made http.NewRequest return
 	// a nil request, which panicked on the next header set, after the user had consented.

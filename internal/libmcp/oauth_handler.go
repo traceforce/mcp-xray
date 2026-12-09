@@ -407,7 +407,10 @@ func (o *OAuthConfig) exchangeCode(tokenEP, clientID, clientSecret, code, codeVe
 	data := url.Values{}
 	data.Set("grant_type", "authorization_code")
 	data.Set("client_id", clientID)
-	data.Set("client_secret", clientSecret)
+	// A public client has no secret; an empty client_secret reads as a wrong one (401 invalid_client).
+	if clientSecret != "" {
+		data.Set("client_secret", clientSecret)
+	}
 	data.Set("code", code)
 	data.Set("redirect_uri", o.redirectURI())
 	data.Set("code_verifier", codeVerifier)
