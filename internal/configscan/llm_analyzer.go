@@ -207,11 +207,7 @@ func (a *LLMAnalyzer) parseBatchLLMResponse(response string, tools []*mcp.Tool, 
 			ruleID = "llm_analyzer_finding"
 		}
 
-		// Truncate description to first 1000 characters
-		truncDesc := toolMap[targetTool.Name].Description
-		if len(truncDesc) > 1000 {
-			truncDesc = truncDesc[:1000]
-		}
+		truncDesc := truncateDescription(toolMap[targetTool.Name].Description)
 
 		protoFindings = append(protoFindings, &proto.Finding{
 			Tool:          "llm_analyzer",
