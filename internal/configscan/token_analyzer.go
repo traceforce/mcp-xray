@@ -3,6 +3,7 @@ package configscan
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"mcpxray/internal/configscan/tokenanalyzer"
 	"mcpxray/internal/yararules"
@@ -10,6 +11,20 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// truncateDescription limits a tool description to 1000 bytes, backing up to a
+// rune boundary so the result is always valid UTF-8.
+func truncateDescription(desc string) string {
+	const maxLen = 1000
+	if len(desc) <= maxLen {
+		return desc
+	}
+	cut := maxLen
+	for cut > 0 && !utf8.RuneStart(desc[cut]) {
+		cut--
+	}
+	return desc[:cut]
+}
 
 type TokenAnalyzer struct {
 	rules []tokenanalyzer.Rule
@@ -57,11 +72,7 @@ func (a *TokenAnalyzer) AnalyzeTool(ctx context.Context, description string, nam
 	mcpServerName string, configPath string) ([]*proto.Finding, error) {
 	internalFindings := tokenanalyzer.Analyze(description, a.rules)
 
-	// Truncate description to first 1000 characters
-	truncDesc := description
-	if len(truncDesc) > 1000 {
-		truncDesc = truncDesc[:1000]
-	}
+	truncDesc := truncateDescription(description)
 
 	findings := []*proto.Finding{}
 	for _, finding := range internalFindings {
